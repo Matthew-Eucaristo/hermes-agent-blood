@@ -10,12 +10,22 @@ pub struct Config {
 @derive(Copy)
 pub enum ConfigError { Exists, InvalidModel, InvalidEndpoint }
 
-pub fn initialize(path: str, model: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, ConfigError } {
+priv fn valid_local_endpoint(endpoint: str) -> bool {
+    let parsed: Option<std.url.View> = try std.url.parse_view(endpoint)
+    let .Some(url) = parsed else { return false }
+    let .Some(port) = url.port else { return false }
+    url.scheme == "http" && (url.host == "127.0.0.1" || url.host == "[::1]") &&
+        url.userinfo.is_empty() && port > 0 && url.path == "/v1/chat/completions" &&
+        url.query.is_none() && url.fragment.is_none()
+}
+
+pub fn initialize(path: str, model: str, endpoint: str = "http://127.0.0.1:11434/v1/chat/completions") -> Config needs { std.sys.Fs } fails { std.sys.IoError, ConfigError } {
     if std.sys.Fs.exists(path)? { fail .Exists }
     if model.trim().is_empty() { fail .InvalidModel }
+    if !valid_local_endpoint(endpoint) { fail .InvalidEndpoint }
     let config = Config {
         model: model.clone()
-        endpoint: "http://127.0.0.1:11434/v1/chat/completions"
+        endpoint: endpoint.clone()
     }
     std.sys.write_text(path, std.json.encode(config))?
     config
@@ -24,6 +34,6 @@ pub fn initialize(path: str, model: str) -> Config needs { std.sys.Fs } fails { 
 pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, ConfigError } {
     let config = std.json.decode<Config>(std.sys.Fs.read_text(path)?)?
     if config.model.trim().is_empty() { fail .InvalidModel }
-    if config.endpoint != "http://127.0.0.1:11434/v1/chat/completions" { fail .InvalidEndpoint }
+    if !valid_local_endpoint(config.endpoint) { fail .InvalidEndpoint }
     config
 }

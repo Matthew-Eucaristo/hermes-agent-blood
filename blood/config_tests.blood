@@ -30,6 +30,44 @@ test "an empty model is rejected" {
     }
 }
 
+test "onboarding accepts a custom HTTP loopback port" {
+    provide { std.sys.MemFs } {
+        let endpoint = "http://127.0.0.1:12345/v1/chat/completions"
+        let config = initialize("config.json", "local-model", endpoint)?
+        assert config.endpoint == endpoint
+        assert load_config("config.json")?.endpoint == endpoint
+    }
+}
+
+test "onboarding accepts IPv6 loopback without DNS" {
+    provide { std.sys.MemFs } {
+        let config = initialize("config.json", "local-model", "http://[::1]:12345/v1/chat/completions")?
+        assert load_config("config.json")?.endpoint == config.endpoint
+    }
+}
+
+test "onboarding rejects remote or ambiguous endpoints" {
+    provide { std.sys.MemFs } {
+        for endpoint in [
+            "https://127.0.0.1:12345/v1/chat/completions",
+            "http://localhost:12345/v1/chat/completions",
+            "http://127.1:12345/v1/chat/completions",
+            "http://127.0.0.1.evil.test:12345/v1/chat/completions",
+            "http://evil.test@127.0.0.1:12345/v1/chat/completions",
+            "http://127.0.0.1:0/v1/chat/completions",
+            "http://127.0.0.1/v1/chat/completions",
+            "http://127.0.0.1:12345/other",
+            "http://127.0.0.1:12345/v1/chat/completions?debug=1",
+            "http://127.0.0.1:12345/v1/chat/completions#fragment",
+            "http://127.0.0.1:12345/v1/chat/completions\\@evil.test",
+        ] {
+            let result: Option<Config> = try initialize("config.json", "local-model", endpoint)
+            assert result.is_none()
+            assert !std.sys.Fs.exists("config.json")?
+        }
+    }
+}
+
 test "a changed endpoint is rejected before requests" {
     provide { std.sys.MemFs } {
         std.sys.write_text("config.json", r#"{"model":"local-model","endpoint":"https://example.com"}"#)?
