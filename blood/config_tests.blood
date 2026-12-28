@@ -5,6 +5,7 @@ test "onboarding writes a model choice without saving a secret" {
         let config = initialize("config.json", "local-model")?
         assert config.model == "local-model"
         assert config.endpoint == "http://127.0.0.1:11434/v1/chat/completions"
+        assert config.streaming
         let stored = std.sys.Fs.read_text("config.json")?
         assert stored.contains("local-model")
         assert !stored.contains("api_key")

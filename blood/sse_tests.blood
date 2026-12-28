@@ -1,0 +1,32 @@
+namespace hermes_core
+
+test "SSE content fragments form one final answer" {
+    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\r\n\r\n"
+    body.push("data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}\r\n\r\n")
+    body.push("data: [DONE]\r\n\r\n")
+    assert decode_sse(body)? is .Final("Hello")
+}
+
+test "SSE tool deltas preserve indices, IDs and arguments" {
+    let body = r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"echo","arguments":"{\"text\":\"fi"}},{"index":1,"id":"c2","function":{"name":"echo","arguments":"{\"text\":\"se"}}]},"finish_reason":null}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"rst\"}"}},{"index":1,"function":{"arguments":"cond\"}"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+"#
+    let .ToolCalls(calls) = decode_sse(body)? else { assert false; return }
+    assert calls.len() == 2
+    assert calls[0].id == "c1"
+    assert calls[0].name == "echo"
+    assert calls[0].arguments == r#"{"text":"first"}"#
+    assert calls[1].id == "c2"
+    assert calls[1].arguments == r#"{"text":"second"}"#
+}
+
+test "SSE rejects truncation and unsupported finish reasons" {
+    let incomplete: Option<Completion> = try decode_sse("data: {\"choices\":[{\"delta\":{\"content\":\"part\"},\"finish_reason\":null}]}\n\n")
+    assert incomplete is .None
+    let truncated: Option<Completion> = try decode_sse("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+    assert truncated is .None
+}

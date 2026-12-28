@@ -4,6 +4,7 @@ namespace hermes_core
 pub struct Config {
     pub model: str
     pub endpoint: str
+    pub streaming: bool = true
 }
 
 @derive(Copy)
