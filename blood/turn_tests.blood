@@ -3,11 +3,11 @@ namespace hermes_core
 priv layer Model.Scripted: Model {
     fn complete(messages: [Message]) -> Completion {
         if messages.len() == 1 {
-            .ToolCall("call-1", "echo", "hello")
+            .ToolCalls([ToolCall { id: "call-1", name: "echo", arguments: "hello" }])
         } else {
             match messages[2] {
                 .ToolResult(_, content) => .Final(content.clone()),
-                .User(_) | .AssistantCall(_, _, _) | .AssistantFinal(_) => .Final("unexpected message"),
+                .User(_) | .AssistantCalls(_) | .AssistantFinal(_) => .Final("unexpected message"),
             }
         }
     }
@@ -25,9 +25,47 @@ test "a tool result returns to the model before the final answer" {
             .Final(messages) => {
                 assert messages.len() == 4
                 assert messages[0] is .User("say hello")
-                assert messages[1] is .AssistantCall("call-1", "echo", "hello")
+                let .AssistantCalls(calls) = messages[1] else { assert false; return }
+                assert calls.len() == 1
+                assert calls[0].id == "call-1"
+                assert calls[0].name == "echo"
+                assert calls[0].arguments == "hello"
                 assert messages[2] is .ToolResult("call-1", "echo: hello")
                 assert messages[3] is .AssistantFinal("echo: hello")
+            },
+            .Exhausted(_) => assert false,
+        }
+    }
+}
+
+priv layer Model.Batch: Model {
+    fn complete(messages: [Message]) -> Completion {
+        if messages.len() == 1 {
+            .ToolCalls([
+                ToolCall { id: "first", name: "echo", arguments: "one" },
+                ToolCall { id: "second", name: "echo", arguments: "two" }
+            ])
+        } else {
+            if messages.len() == 4 && messages[2] is .ToolResult("first", "echo: one")
+                && messages[3] is .ToolResult("second", "echo: two") {
+                .Final("both done")
+            } else { .Final("unexpected tool results") }
+        }
+    }
+}
+
+test "a batch of tool calls shares one assistant message and returns ordered results" {
+    provide { Model.Batch, Tools.Echo } {
+        match move run("do both", 2)? {
+            .Final(messages) => {
+                assert messages.len() == 5
+                let .AssistantCalls(calls) = messages[1] else { assert false; return }
+                assert calls.len() == 2
+                assert calls[0].id == "first"
+                assert calls[1].id == "second"
+                assert messages[2] is .ToolResult("first", "echo: one")
+                assert messages[3] is .ToolResult("second", "echo: two")
+                assert messages[4] is .AssistantFinal("both done")
             },
             .Exhausted(_) => assert false,
         }
@@ -52,7 +90,11 @@ test "exhaustion retains the complete tool exchange" {
             .Final(_) => assert false,
             .Exhausted(messages) => {
                 assert messages.len() == 3
-                assert messages[1] is .AssistantCall("call-1", "echo", "hello")
+                let .AssistantCalls(calls) = messages[1] else { assert false; return }
+                assert calls.len() == 1
+                assert calls[0].id == "call-1"
+                assert calls[0].name == "echo"
+                assert calls[0].arguments == "hello"
                 assert messages[2] is .ToolResult("call-1", "echo: hello")
             },
         }

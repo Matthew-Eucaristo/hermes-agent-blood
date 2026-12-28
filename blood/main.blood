@@ -1,16 +1,23 @@
 namespace hermes_core
 
 @derive(std.Json)
+pub struct ToolCall {
+    pub id: str
+    pub name: str
+    pub arguments: str
+}
+
+@derive(std.Json)
 pub enum Message {
     User(str)
-    AssistantCall(str, str, str)
+    AssistantCalls(Vec<ToolCall>)
     ToolResult(str, str)
     AssistantFinal(str)
 }
 
 pub enum Completion {
     Final(str)
-    ToolCall(str, str, str)
+    ToolCalls(Vec<ToolCall>)
 }
 
 pub enum Turn {
@@ -42,10 +49,13 @@ pub fn run_with_history(move messages: Vec<Message>, user: str, max_calls: u64) 
                 messages.push(.AssistantFinal(move text))
                 return .Final(move messages)
             },
-            .ToolCall(id, name, arguments) => {
-                let result = Tools.call(name, arguments)
-                messages.push(.AssistantCall(id.clone(), move name, move arguments))
-                messages.push(.ToolResult(move id, move result))
+            .ToolCalls(calls) => {
+                let results: Vec<Message> = []
+                for call in calls.view_of() {
+                    results.push(.ToolResult(call.id.clone(), Tools.call(call.name, call.arguments)))
+                }
+                messages.push(.AssistantCalls(move calls))
+                for result in results { messages.push(result.clone()) }
             },
         }
     }
@@ -54,7 +64,7 @@ pub fn run_with_history(move messages: Vec<Message>, user: str, max_calls: u64) 
 
 priv layer Model.Demo: Model {
     fn complete(messages: [Message]) -> Completion {
-        if messages.len() == 1 { .ToolCall("demo-1", "echo", "hello") }
+        if messages.len() == 1 { .ToolCalls([ToolCall { id: "demo-1", name: "echo", arguments: "hello" }]) }
         else { .Final("demo complete") }
     }
 }

@@ -6,14 +6,17 @@ test "session round-trips user, assistant, and tool messages" {
         assert empty.messages.len() == 0
         save_session("session.json", Session { messages: [
             .User("hello"),
-            .AssistantCall("call-1", "echo", r#"{"text":"hi"}"#),
+            .AssistantCalls([ToolCall { id: "call-1", name: "echo", arguments: r#"{"text":"hi"}"# }]),
             .ToolResult("call-1", "hi"),
             .AssistantFinal("done")
         ] })?
         let saved = load_session("session.json")?
         assert saved.messages.len() == 4
         assert saved.messages[0] is .User("hello")
-        assert saved.messages[1] is .AssistantCall("call-1", "echo", r#"{"text":"hi"}"#)
+        let .AssistantCalls(calls) = saved.messages[1] else { assert false; return }
+        assert calls.len() == 1
+        assert calls[0].id == "call-1"
+        assert calls[0].arguments == r#"{"text":"hi"}"#
         assert saved.messages[2] is .ToolResult("call-1", "hi")
         assert saved.messages[3] is .AssistantFinal("done")
     }

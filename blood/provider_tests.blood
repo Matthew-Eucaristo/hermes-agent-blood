@@ -30,8 +30,12 @@ test "provider decodes one function call and preserves tool exchange" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
             r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"echo","arguments":"{\"text\":\"hello\"}"}}]}}]}"#)
-        let messages: Vec<Message> = [.User("hi"), .AssistantCall("old", "echo", "{}"), .ToolResult("old", "done")]
-        assert complete_local(local_config(), messages.view_of())? is .ToolCall("call-1", "echo", r#"{"text":"hello"}"#)
+        let messages: Vec<Message> = [.User("hi"), .AssistantCalls([ToolCall { id: "old", name: "echo", arguments: "{}" }]), .ToolResult("old", "done")]
+        let .ToolCalls(calls) = complete_local(local_config(), messages.view_of())? else { assert false; return }
+        assert calls.len() == 1
+        assert calls[0].id == "call-1"
+        assert calls[0].name == "echo"
+        assert calls[0].arguments == r#"{"text":"hello"}"#
         let requests = http.ClientStubCtrl.requests()
         let .Json(body) = requests[0].body else { assert false; return }
         let request = std.json.decode<WireRequest>(body)?
@@ -64,12 +68,14 @@ test "local tool handles valid, unknown and malformed calls" {
     }
 }
 
-test "provider rejects multiple calls rather than silently dropping them" {
+test "provider returns multiple calls in model order" {
     provide { http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
             r#"{"choices":[{"message":{"tool_calls":[{"id":"1","type":"function","function":{"name":"echo","arguments":"{}"}},{"id":"2","type":"function","function":{"name":"echo","arguments":"{}"}}]}}]}"#)
         let messages: Vec<Message> = [.User("hi")]
-        let outcome: Option<Completion> = try complete_local(local_config(), messages.view_of())
-        assert outcome is .None
+        let .ToolCalls(calls) = complete_local(local_config(), messages.view_of())? else { assert false; return }
+        assert calls.len() == 2
+        assert calls[0].id == "1"
+        assert calls[1].id == "2"
     }
 }
