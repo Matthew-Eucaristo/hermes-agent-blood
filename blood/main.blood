@@ -1,0 +1,74 @@
+namespace hermes_core
+
+pub enum Message {
+    User(str)
+    AssistantCall(str, str, str)
+    ToolResult(str, str)
+    AssistantFinal(str)
+}
+
+pub enum Completion {
+    Final(str)
+    ToolCall(str, str, str)
+}
+
+pub enum Turn {
+    Final(Vec<Message>)
+    Exhausted(Vec<Message>)
+}
+
+pub service Model {
+    fn complete(messages: [Message]) -> Completion
+}
+
+pub service Tools {
+    fn call(name: str, arguments: str) -> str
+}
+
+pub fn run(user: str, max_calls: u64) -> Turn needs { Model, Tools } {
+    let messages: Vec<Message> = [.User(user.clone())]
+    let budget = Budget.new(max_calls)
+    defer Budget.close(move budget)
+    while allows_another_model_call(budget, budget.used(), max_calls, false) {
+        let _ = budget.consume()
+        let completion = Model.complete(messages.view_of())
+        match move completion {
+            .Final(text) => {
+                messages.push(.AssistantFinal(move text))
+                return .Final(move messages)
+            },
+            .ToolCall(id, name, arguments) => {
+                let result = Tools.call(name, arguments)
+                messages.push(.AssistantCall(id.clone(), move name, move arguments))
+                messages.push(.ToolResult(move id, move result))
+            },
+        }
+    }
+    .Exhausted(move messages)
+}
+
+priv layer Model.Demo: Model {
+    fn complete(messages: [Message]) -> Completion {
+        if messages.len() == 1 { .ToolCall("demo-1", "echo", "hello") }
+        else { .Final("demo complete") }
+    }
+}
+
+priv layer Tools.Demo: Tools {
+    fn call(_name: str, arguments: str) -> str { arguments.clone() }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Model.Demo, Tools.Demo } {
+        match move run("hello", 2) {
+            .Final(messages) => {
+                std.sys.Stdio.write_out("Hermes Blood demo: ${messages.len()} messages, final answer received\n")?
+                0
+            },
+            .Exhausted(_) => {
+                std.sys.Stdio.eprintln("Hermes Blood demo: iteration budget exhausted")
+                1
+            },
+        }
+    }
+}

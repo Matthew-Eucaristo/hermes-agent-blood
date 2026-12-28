@@ -1,0 +1,42 @@
+namespace hermes_core
+
+@derive(Copy)
+priv struct Counter {
+    priv max_total: u64
+    priv used_count: u64
+}
+
+pub linear struct Budget {
+    priv counter: std.sync.Mutex<Counter>
+}
+
+pub fn Budget.new(max_total: u64) -> Budget {
+    Budget { counter: std.sync.Mutex.new(Counter { max_total, used_count: 0 }) }
+}
+
+pub fn Budget.consume(b: Budget) -> bool {
+    b.counter.with { mut counter =>
+        if counter.used_count >= counter.max_total { false }
+        else {
+            counter.used_count += 1
+            true
+        }
+    }
+}
+
+pub fn Budget.used(b: Budget) -> u64 {
+    b.counter.with { mut counter => counter.used_count }
+}
+
+pub fn Budget.remaining(b: Budget) -> u64 {
+    b.counter.with { mut counter => counter.max_total - counter.used_count }
+}
+
+pub fn Budget.close(move b: Budget) {
+    let Budget { counter } = move b
+    let _ = std.sync.Mutex.into_inner(move counter)
+}
+
+pub fn allows_another_model_call(b: Budget, api_call_count: u64, max_iterations: u64, grace_call: bool) -> bool {
+    (api_call_count < max_iterations && b.remaining() > 0) || grace_call
+}

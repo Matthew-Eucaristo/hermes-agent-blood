@@ -1,0 +1,27 @@
+namespace hermes_core
+
+test "a budget stops at its limit" {
+    let b = Budget.new(2)
+    assert b.consume()
+    assert b.consume()
+    assert !b.consume()
+    assert b.used() == 2
+    assert b.remaining() == 0
+    Budget.close(move b)
+}
+
+test "a zero budget cannot be consumed" {
+    let b = Budget.new(0)
+    assert !b.consume()
+    assert b.used() == 0
+    Budget.close(move b)
+}
+
+test "the model call guard permits a grace call after exhaustion" {
+    let b = Budget.new(1)
+    assert allows_another_model_call(b, 0, 1, false)
+    assert b.consume()
+    assert !allows_another_model_call(b, 1, 1, false)
+    assert allows_another_model_call(b, 1, 1, true)
+    Budget.close(move b)
+}

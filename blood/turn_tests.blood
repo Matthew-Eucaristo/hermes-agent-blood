@@ -1,0 +1,60 @@
+namespace hermes_core
+
+priv layer Model.Scripted: Model {
+    fn complete(messages: [Message]) -> Completion {
+        if messages.len() == 1 {
+            .ToolCall("call-1", "echo", "hello")
+        } else {
+            match messages[2] {
+                .ToolResult(_, content) => .Final(content.clone()),
+                .User(_) | .AssistantCall(_, _, _) | .AssistantFinal(_) => .Final("unexpected message"),
+            }
+        }
+    }
+}
+
+priv layer Tools.Echo: Tools {
+    fn call(name: str, arguments: str) -> str {
+        "$name: $arguments"
+    }
+}
+
+test "a tool result returns to the model before the final answer" {
+    provide { Model.Scripted, Tools.Echo } {
+        match move run("say hello", 2) {
+            .Final(messages) => {
+                assert messages.len() == 4
+                assert messages[0] is .User("say hello")
+                assert messages[1] is .AssistantCall("call-1", "echo", "hello")
+                assert messages[2] is .ToolResult("call-1", "echo: hello")
+                assert messages[3] is .AssistantFinal("echo: hello")
+            },
+            .Exhausted(_) => assert false,
+        }
+    }
+}
+
+test "zero calls return the untouched user message" {
+    provide { Model.Scripted, Tools.Echo } {
+        match move run("say hello", 0) {
+            .Final(_) => assert false,
+            .Exhausted(messages) => {
+                assert messages.len() == 1
+                assert messages[0] is .User("say hello")
+            },
+        }
+    }
+}
+
+test "exhaustion retains the complete tool exchange" {
+    provide { Model.Scripted, Tools.Echo } {
+        match move run("say hello", 1) {
+            .Final(_) => assert false,
+            .Exhausted(messages) => {
+                assert messages.len() == 3
+                assert messages[1] is .AssistantCall("call-1", "echo", "hello")
+                assert messages[2] is .ToolResult("call-1", "echo: hello")
+            },
+        }
+    }
+}
