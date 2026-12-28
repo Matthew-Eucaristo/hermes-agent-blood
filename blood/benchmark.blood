@@ -1,0 +1,9 @@
+namespace hermes_core.benchmark
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let budget = hermes_core.Budget.new(1_000_000)
+    defer hermes_core.Budget.close(move budget)
+    while budget.consume() { }
+    std.sys.Stdio.write_out("${budget.used()}\n")?
+    0
+}

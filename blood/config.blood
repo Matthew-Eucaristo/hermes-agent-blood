@@ -1,0 +1,28 @@
+namespace hermes_core
+
+@derive(std.Json)
+pub struct Config {
+    pub model: str
+    pub endpoint: str
+}
+
+@derive(Copy)
+pub enum ConfigError { Exists, InvalidModel, InvalidEndpoint }
+
+pub fn initialize(path: str, model: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, ConfigError } {
+    if std.sys.Fs.exists(path)? { fail .Exists }
+    if model.trim().is_empty() { fail .InvalidModel }
+    let config = Config {
+        model: model.clone()
+        endpoint: "http://127.0.0.1:11434/v1/chat/completions"
+    }
+    std.sys.write_text(path, std.json.encode(config))?
+    config
+}
+
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, ConfigError } {
+    let config = std.json.decode<Config>(std.sys.Fs.read_text(path)?)?
+    if config.model.trim().is_empty() { fail .InvalidModel }
+    if config.endpoint != "http://127.0.0.1:11434/v1/chat/completions" { fail .InvalidEndpoint }
+    config
+}

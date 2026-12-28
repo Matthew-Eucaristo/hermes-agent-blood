@@ -1,0 +1,75 @@
+namespace hermes_core
+
+priv fn local_config() -> Config {
+    Config { model: "test-model", endpoint: "http://127.0.0.1:11434/v1/chat/completions" }
+}
+
+test "provider sends typed messages and decodes a final answer" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+            r#"{"choices":[{"message":{"content":"Hello","tool_calls":[]}}]}"#)
+        let messages: Vec<Message> = [.User("hi")]
+        assert complete_local(local_config(), messages.view_of())? is .Final("Hello")
+        assert http.ClientStubCtrl.request_count() == 1
+        let requests = http.ClientStubCtrl.requests()
+        assert requests[0].method is .Post
+        assert requests[0].url == local_config().endpoint
+        let .Json(body) = requests[0].body else { assert false; return }
+        let request = std.json.decode<WireRequest>(body)?
+        assert request.model == "test-model"
+        assert !request.stream
+        assert request.messages.len() == 1
+        assert request.messages[0].role == "user"
+        assert request.messages[0].content is .Some("hi")
+        assert request.tools.len() == 1
+        assert request.tools[0].function.name == "echo"
+    }
+}
+
+test "provider decodes one function call and preserves tool exchange" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+            r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"echo","arguments":"{\"text\":\"hello\"}"}}]}}]}"#)
+        let messages: Vec<Message> = [.User("hi"), .AssistantCall("old", "echo", "{}"), .ToolResult("old", "done")]
+        assert complete_local(local_config(), messages.view_of())? is .ToolCall("call-1", "echo", r#"{"text":"hello"}"#)
+        let requests = http.ClientStubCtrl.requests()
+        let .Json(body) = requests[0].body else { assert false; return }
+        let request = std.json.decode<WireRequest>(body)?
+        assert request.messages.len() == 3
+        assert request.messages[1].role == "assistant"
+        assert request.messages[1].tool_calls[0].id == "old"
+        assert request.messages[2].role == "tool"
+        assert request.messages[2].tool_call_id is .Some("old")
+    }
+}
+
+test "provider rejects non-success HTTP and empty choices" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 500, "unavailable")
+        let messages: Vec<Message> = [.User("hi")]
+        let failure: Option<Completion> = try complete_local(local_config(), messages.view_of())
+        assert failure is .None
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200, r#"{"choices":[]}"#)
+        let empty: Option<Completion> = try complete_local(local_config(), messages.view_of())
+        assert empty is .None
+    }
+}
+
+test "local tool handles valid, unknown and malformed calls" {
+    provide { Tools.Local } {
+        assert Tools.call("echo", r#"{"text":"hello"}"#) == "hello"
+        assert Tools.call("invalid", "{}") == "Unknown tool: invalid"
+        assert Tools.call("echo", "{}") == "Invalid echo arguments: expected JSON with a text string"
+    }
+}
+
+test "provider rejects multiple calls rather than silently dropping them" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
+            r#"{"choices":[{"message":{"tool_calls":[{"id":"1","type":"function","function":{"name":"echo","arguments":"{}"}},{"id":"2","type":"function","function":{"name":"echo","arguments":"{}"}}]}}]}"#)
+        let messages: Vec<Message> = [.User("hi")]
+        let outcome: Option<Completion> = try complete_local(local_config(), messages.view_of())
+        assert outcome is .None
+    }
+}

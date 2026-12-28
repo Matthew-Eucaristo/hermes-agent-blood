@@ -1,0 +1,38 @@
+namespace hermes_core
+
+test "onboarding writes a model choice without saving a secret" {
+    provide { std.sys.MemFs } {
+        let config = initialize("config.json", "local-model")?
+        assert config.model == "local-model"
+        assert config.endpoint == "http://127.0.0.1:11434/v1/chat/completions"
+        let stored = std.sys.Fs.read_text("config.json")?
+        assert stored.contains("local-model")
+        assert !stored.contains("api_key")
+        assert load_config("config.json")?.model == "local-model"
+    }
+}
+
+test "onboarding does not overwrite existing configuration" {
+    provide { std.sys.MemFs } {
+        let _ = initialize("config.json", "first")?
+        let second: Option<Config> = try initialize("config.json", "second")
+        assert second.is_none()
+        assert load_config("config.json")?.model == "first"
+    }
+}
+
+test "an empty model is rejected" {
+    provide { std.sys.MemFs } {
+        let result: Option<Config> = try initialize("config.json", "  ")
+        assert result.is_none()
+        assert !std.sys.Fs.exists("config.json")?
+    }
+}
+
+test "a changed endpoint is rejected before requests" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("config.json", r#"{"model":"local-model","endpoint":"https://example.com"}"#)?
+        let result: Option<Config> = try load_config("config.json")
+        assert result.is_none()
+    }
+}

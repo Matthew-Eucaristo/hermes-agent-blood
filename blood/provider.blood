@@ -1,0 +1,115 @@
+namespace hermes_core
+
+@derive(Copy)
+pub enum ProviderError { InvalidReply, MultipleCalls }
+
+@derive(std.Json)
+priv struct WireFunction {
+    name: str
+    arguments: str
+}
+
+@derive(std.Json)
+priv struct WireCall {
+    id: str
+    @std.Json(rename: "type") kind: str
+    function: WireFunction
+}
+
+@derive(std.Json)
+priv struct WireMessage {
+    role: str
+    @std.Json(omit_empty) content: Option<str> = .None
+    @std.Json(omit_empty) tool_call_id: Option<str> = .None
+    @std.Json(omit_empty) tool_calls: Vec<WireCall> = []
+}
+
+@derive(std.Json)
+priv struct WireTool {
+    @std.Json(rename: "type") kind: str
+    function: WireToolDefinition
+}
+
+@derive(std.Json)
+priv struct WireToolDefinition {
+    name: str
+    description: str
+    @std.Json(raw) parameters: str
+}
+
+@derive(std.Json)
+priv struct WireRequest {
+    model: str
+    stream: bool
+    messages: Vec<WireMessage>
+    tools: Vec<WireTool>
+}
+
+@derive(std.Json)
+priv struct WireReply {
+    content: Option<str> = .None
+    tool_calls: Vec<WireCall> = []
+}
+
+@derive(std.Json)
+priv struct WireChoice { message: WireReply }
+
+@derive(std.Json)
+priv struct WireResponse { choices: Vec<WireChoice> }
+
+priv fn wire_message(message: Message) -> WireMessage {
+    match message {
+        .User(content) => WireMessage { role: "user", content: .Some(content.clone()) },
+        .AssistantFinal(content) => WireMessage { role: "assistant", content: .Some(content.clone()) },
+        .AssistantCall(id, name, arguments) => WireMessage {
+            role: "assistant"
+            tool_calls: [WireCall {
+                id: id.clone()
+                kind: "function"
+                function: WireFunction { name: name.clone(), arguments: arguments.clone() }
+            }]
+        },
+        .ToolResult(id, content) => WireMessage {
+            role: "tool"
+            content: .Some(content.clone())
+            tool_call_id: .Some(id.clone())
+        },
+    }
+}
+
+pub fn complete_local(config: Config, messages: [Message]) -> Completion needs { http.Client } fails { http.ClientError, ProviderError } {
+    let wire = [wire_message(message) for message in messages]
+    let request = WireRequest {
+        model: config.model.clone()
+        stream: false
+        messages: move wire
+        tools: [WireTool {
+            kind: "function"
+            function: WireToolDefinition {
+                name: "echo"
+                description: "Return the supplied text"
+                parameters: r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#
+            }
+        }]
+    }
+    let response = http.Client.execute(
+        http.ClientRequest.post(config.endpoint)
+            .with_json_body(std.json.encode(request))
+            .with_timeout(http.ClientTimeout { total_ms: 60_000 })
+            .with_max_response_bytes(1_048_576)
+    )?.filter_status_ok()?.json<WireResponse>()?
+    let .Some(choice) = response.choices.get_view(0) else { fail .InvalidReply }
+    if choice.message.tool_calls.len() > 1 { fail .MultipleCalls }
+    if choice.message.tool_calls.get_view(0) is .Some(call) {
+        if call.kind != "function" { fail .InvalidReply }
+        return .ToolCall(call.id.clone(), call.function.name.clone(), call.function.arguments.clone())
+    }
+    let .Some(content) = choice.message.content else { fail .InvalidReply }
+    .Final(content.clone())
+}
+
+pub layer Model.Local(move config: Config): Model needs { http.Client } {
+    fn complete(messages: [Message]) -> Completion fails { http.ClientError, ProviderError } {
+        complete_local(config, messages)?
+    }
+}
