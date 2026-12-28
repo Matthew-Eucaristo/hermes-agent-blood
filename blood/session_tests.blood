@@ -1,0 +1,72 @@
+namespace hermes_core
+
+test "session round-trips user, assistant, and tool messages" {
+    provide { std.sys.MemFs } {
+        let empty = load_session("session.json")?
+        assert empty.messages.len() == 0
+        save_session("session.json", Session { messages: [
+            .User("hello"),
+            .AssistantCall("call-1", "echo", r#"{"text":"hi"}"#),
+            .ToolResult("call-1", "hi"),
+            .AssistantFinal("done")
+        ] })?
+        let saved = load_session("session.json")?
+        assert saved.messages.len() == 4
+        assert saved.messages[0] is .User("hello")
+        assert saved.messages[1] is .AssistantCall("call-1", "echo", r#"{"text":"hi"}"#)
+        assert saved.messages[2] is .ToolResult("call-1", "hi")
+        assert saved.messages[3] is .AssistantFinal("done")
+    }
+}
+
+test "invalid session data is rejected rather than reset" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("session.json", "not json")?
+        let result: Option<Session> = try load_session("session.json")
+        assert result is .None
+        assert std.sys.Fs.read_text("session.json")? == "not json"
+    }
+}
+
+priv layer Model.History: Model {
+    fn complete(messages: [Message]) -> Completion {
+        if messages.len() == 1 { .Final("first") }
+        else if messages.len() == 3 { .Final("second") }
+        else { .Final("unexpected") }
+    }
+}
+
+priv layer Tools.Unused: Tools {
+    fn call(_name: str, _arguments: str) -> str { "unused" }
+}
+
+test "locked chat session persists each turn" {
+    provide { Model.History, Tools.Unused, std.sys.MemFs } {
+        assert chat_session("session.json", "first question", 1)? is .Some("first")
+        assert chat_session("session.json", "second question", 1)? is .Some("second")
+        let saved = load_session("session.json")?
+        assert saved.messages.len() == 4
+        assert saved.messages[2] is .User("second question")
+    }
+}
+
+test "new chat turn keeps history and returns only the new answer" {
+    provide { Model.History, Tools.Unused, std.sys.MemFs } {
+        let history = load_session("session.json")?
+        match move run_with_history(history.messages, "first question", 1)? {
+            .Final(messages) => save_session("session.json", Session { messages: move messages })?,
+            .Exhausted(_) => assert false,
+        }
+        let history2 = load_session("session.json")?
+        match move run_with_history(history2.messages, "second question", 1)? {
+            .Final(messages) => {
+                assert messages.len() == 4
+                assert messages[0] is .User("first question")
+                assert messages[1] is .AssistantFinal("first")
+                assert messages[2] is .User("second question")
+                assert messages[3] is .AssistantFinal("second")
+            },
+            .Exhausted(_) => assert false,
+        }
+    }
+}

@@ -1,5 +1,6 @@
 namespace hermes_core
 
+@derive(std.Json)
 pub enum Message {
     User(str)
     AssistantCall(str, str, str)
@@ -26,7 +27,11 @@ pub service Tools {
 }
 
 pub fn run(user: str, max_calls: u64) -> Turn needs { Model, Tools } fails { http.ClientError, ProviderError } {
-    let messages: Vec<Message> = [.User(user.clone())]
+    run_with_history([], user, max_calls)?
+}
+
+pub fn run_with_history(move messages: Vec<Message>, user: str, max_calls: u64) -> Turn needs { Model, Tools } fails { http.ClientError, ProviderError } {
+    messages.push(.User(user.clone()))
     let budget = Budget.new(max_calls)
     defer Budget.close(move budget)
     while allows_another_model_call(budget, budget.used(), max_calls, false) {
@@ -84,7 +89,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
         std.sys.Stdio.write_out("Local model: ${config.model}; endpoint: ${config.endpoint}\n")?
         return 0
     }
-    if args.len() == 3 && args[0] == "chat" {
+    if (args.len() == 3 || args.len() == 4) && args[0] == "chat" {
         let config = load_config(args[1])?
         return provide {
             std.sys.Host,
@@ -94,6 +99,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             Model.Local(move config),
             Tools.Local
         } {
+            if args.len() == 4 {
+                return match move chat_session(args[3], args[2], 8)? {
+                    .Some(text) => { std.sys.Stdio.write_out("$text\n")?; 0 },
+                    .None => { std.sys.Stdio.eprintln("Model call budget exhausted"); 1 },
+                }
+            }
             match move run(args[2], 8)? {
                 .Final(messages) => {
                     for message in messages {
@@ -122,6 +133,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             }
         }
     }
-    std.sys.Stdio.write_out("Usage: hermes_core init CONFIG MODEL | show CONFIG | chat CONFIG PROMPT | demo\nConfig is local-only and stores no credentials.\n")?
+    std.sys.Stdio.write_out("Usage: hermes_core init CONFIG MODEL | show CONFIG | chat CONFIG PROMPT [SESSION] | demo\nConfig is local-only and stores no credentials.\n")?
     if args.len() == 0 || (args.len() == 1 && args[0] == "--help") { 0 } else { 2 }
 }
