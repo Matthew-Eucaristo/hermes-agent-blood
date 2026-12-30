@@ -117,7 +117,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             std.sys.Host,
             std.tasks.PoolTasks,
             http.DnsLookup,
-            http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
+            http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, max_idle_per_host: 0 }),
             Model.Local(move config),
             StreamOutput.Console,
             Tools.Local
