@@ -83,14 +83,24 @@ priv fn local_request(config: Config, messages: [Message], streaming: bool) -> h
         model: config.model.clone()
         stream: streaming
         messages: move wire
-        tools: [WireTool {
-            kind: "function"
-            function: WireToolDefinition {
-                name: "echo"
-                description: "Return the supplied text"
-                parameters: r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#
+        tools: [
+            WireTool {
+                kind: "function"
+                function: WireToolDefinition {
+                    name: "echo"
+                    description: "Return the supplied text"
+                    parameters: r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#
+                }
+            },
+            WireTool {
+                kind: "function"
+                function: WireToolDefinition {
+                    name: "read_file"
+                    description: "Read a UTF-8 text file up to 16 KiB inside the current workspace; use a relative path without hidden directories or symlinks"
+                    parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#
+                }
             }
-        }]
+        ]
     }
     http.ClientRequest.post(config.endpoint)
         .with_json_body(std.json.encode(request))

@@ -1,0 +1,65 @@
+namespace hermes_core
+
+@derive(std.Json)
+priv struct EchoArgs { text: str }
+
+@derive(std.Json)
+priv struct ReadFileArgs { path: str }
+
+priv fn valid_workspace_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 256 || path.starts_with("/") { return false }
+    for byte in std.bytes.of_str(path) {
+        if byte < 32 || byte == 92 || byte == 127 { return false }
+    }
+    let parts = path.split("/")
+    if parts.len() > 16 { return false }
+    for part in parts.view_of() {
+        if part.is_empty() || part.starts_with(".") { return false }
+    }
+    true
+}
+
+priv fn open_workspace_file(move directory: std.os.DirFd, parts: [str], index: u64)
+    -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    defer std.os.DirFd.close_quiet(move directory)
+    if index + 1 == parts.len() {
+        let name = std.bytes.of_str(parts[index])
+        let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK | std.os.o_nofollow()
+        return std.os.DirFd.open_at_bytes(directory, name.view_of(), flags, 0)?
+    }
+    let next = std.os.DirFd.open_dir_at_nofollow(directory, parts[index])?
+    open_workspace_file(move next, parts, index + 1)?
+}
+
+priv fn read_workspace_file(root: str, path: str) -> str
+    needs { std.os.Libc, std.sys.Fs }
+    fails { std.os.Errno, std.sys.IoError, std.Malformed } {
+    let parts = path.split("/")
+    let directory = std.os.DirFd.open_dir_nofollow(root)?
+    let file = open_workspace_file(move directory, parts.view_of(), 0)?
+    defer std.os.close_quiet(move file)
+    std.sys.Fs.read_regular_bounded_fd(file, 16_384)?.to_str()?
+}
+
+pub layer Tools.Local(root: str): Tools needs { std.os.Libc, std.sys.Fs } {
+    fn call(name: str, arguments: str) -> str {
+        if name == "echo" {
+            let parsed: Option<EchoArgs> = try std.json.decode<EchoArgs>(arguments)
+            return match move parsed {
+                .Some(value) => value.text,
+                .None => "Invalid echo arguments: expected JSON with a text string",
+            }
+        }
+        if name == "read_file" {
+            let parsed: Option<ReadFileArgs> = try std.json.decode<ReadFileArgs>(arguments)
+            let .Some(value) = move parsed else { return "Invalid read_file arguments: expected JSON with a path string" }
+            if !valid_workspace_path(value.path) { return "Invalid read_file path: must stay in the workspace without hidden files" }
+            let result: Option<str> = try read_workspace_file(root, value.path)
+            return match move result {
+                .Some(contents) => contents,
+                .None => "Cannot read file from workspace",
+            }
+        }
+        "Unknown tool: $name"
+    }
+}

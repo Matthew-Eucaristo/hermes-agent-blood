@@ -21,8 +21,9 @@ test "provider sends typed messages and decodes a final answer" {
         assert request.messages.len() == 1
         assert request.messages[0].role == "user"
         assert request.messages[0].content is .Some("hi")
-        assert request.tools.len() == 1
+        assert request.tools.len() == 2
         assert request.tools[0].function.name == "echo"
+        assert request.tools[1].function.name == "read_file"
     }
 }
 
@@ -61,7 +62,7 @@ test "provider rejects non-success HTTP and empty choices" {
 }
 
 test "local tool handles valid, unknown and malformed calls" {
-    provide { Tools.Local } {
+    provide { std.sys.MemFs, Tools.Local(".") } {
         assert Tools.call("echo", r#"{"text":"hello"}"#) == "hello"
         assert Tools.call("invalid", "{}") == "Unknown tool: invalid"
         assert Tools.call("echo", "{}") == "Invalid echo arguments: expected JSON with a text string"
