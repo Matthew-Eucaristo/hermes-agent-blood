@@ -9,6 +9,31 @@ priv struct ReadFileArgs { path: str }
 @derive(std.Json)
 priv struct ListFilesArgs { path: str }
 
+@derive(std.Json)
+priv struct CreateFileArgs { path: str, content: str }
+
+pub service Approval {
+    fn create(path: str, content: str) -> bool
+}
+
+pub layer Approval.Denied: Approval {
+    fn create(_path: str, _content: str) -> bool { false }
+}
+
+pub layer Approval.Console: Approval needs { std.sys.Stdio, std.sys.Tty } {
+    fn create(path: str, content: str) -> bool {
+        std.sys.Stdio.eprintln("Proposed create $path (${content.len()} bytes), content as JSON string:")
+        std.sys.Stdio.eprintln(std.json.encode(content))
+        let reply: Option<std.bytes.Bytes> = try std.sys.Tty.prompt_no_echo("Type yes to create $path: ", 8)
+        let .Some(bytes) = move reply else { return false }
+        let answer: Option<str> = try bytes.to_str()
+        match move answer {
+            .Some(value) => value == "yes",
+            .None => false,
+        }
+    }
+}
+
 priv fn valid_workspace_path(path: str) -> bool {
     if path.is_empty() || path.len() > 256 || path.starts_with("/") { return false }
     for byte in std.bytes.of_str(path) {
@@ -52,6 +77,33 @@ priv fn open_workspace_dir(move directory: std.os.DirFd, parts: [str], index: u6
     open_workspace_dir(move opened?, parts, index + 1)?
 }
 
+priv fn cleanup_temp(directory: std.os.DirFd, name: str) needs { std.os.Libc, std.sys.Stdio } {
+    let name_bytes = std.bytes.of_str(name)
+    std.os.DirFd.unlink_at_bytes(directory, name_bytes.view_of(), 0) catch {
+        std.os.Errno => std.sys.Stdio.eprintln("Warning: cannot remove temporary workspace file $name")
+    }
+}
+
+priv fn create_workspace_file(root: str, path: str, content: str)
+    needs { std.os.Libc, std.sys.Random, std.sys.Stdio }
+    fails { std.os.Errno } {
+    let parts = path.split("/")
+    let base = std.os.DirFd.open_dir_nofollow(root)?
+    let directory = open_workspace_dir(move base, parts.view_of()[0..parts.len() - 1], 0)?
+    defer std.os.DirFd.close_quiet(move directory)
+    let random = std.sys.Random.bytes(16)?
+    let temporary = ".hermes-blood-write-${std.enc.hex_str(random.view_of())}"
+    let temp_bytes = std.bytes.of_str(temporary)
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let file = std.os.DirFd.open_at_bytes(directory, temp_bytes.view_of(), flags, 384)?
+    defer cleanup_temp(directory, temporary)
+    defer std.os.close_quiet(move file)
+    std.os.write_all(file, std.bytes.of_str(content).view_of())?
+    std.os.sync_ordered(file)?
+    let destination = std.bytes.of_str(parts[parts.len() - 1])
+    std.os.DirFd.link_at_bytes(directory, temp_bytes.view_of(), directory, destination.view_of(), 0)?
+}
+
 priv fn list_workspace_files(root: str, path: str) -> str
     needs { std.os.Libc } fails { std.os.Errno } {
     let base = std.os.DirFd.open_dir_nofollow(root)?
@@ -90,7 +142,7 @@ priv fn list_workspace_files(root: str, path: str) -> str
     std.text.join(names, "\n")
 }
 
-pub layer Tools.Local(root: str): Tools needs { std.os.Libc, std.sys.Fs } {
+pub layer Tools.Local(root: str): Tools needs { Approval, std.os.Libc, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
     fn call(name: str, arguments: str) -> str {
         if name == "echo" {
             let parsed: Option<EchoArgs> = try std.json.decode<EchoArgs>(arguments)
@@ -119,6 +171,20 @@ pub layer Tools.Local(root: str): Tools needs { std.os.Libc, std.sys.Fs } {
             return match move result {
                 .Some(contents) => contents,
                 .None => "Cannot list directory in workspace",
+            }
+        }
+        if name == "create_file" {
+            let parsed: Option<CreateFileArgs> = try std.json.decode<CreateFileArgs>(arguments)
+            let .Some(value) = move parsed else { return "Invalid create_file arguments: expected JSON with path and content strings" }
+            if !valid_workspace_path(value.path) {
+                return "Invalid create_file path: must stay in the workspace without hidden files"
+            }
+            if value.content.len() > 16_384 { return "Create file content exceeds 16 KiB" }
+            if !Approval.create(value.path, value.content) { return "Create file denied: explicit terminal approval required" }
+            let result: Option<()> = try create_workspace_file(root, value.path, value.content)
+            return match move result {
+                .Some(()) => "Created ${value.path}",
+                .None => "Cannot create file in workspace (file may already exist)",
             }
         }
         "Unknown tool: $name"

@@ -1,5 +1,9 @@
 namespace hermes_core
 
+priv layer Approval.Allow: Approval {
+    fn create(_path: str, _content: str) -> bool { true }
+}
+
 priv layer Model.ReadFile: Model {
     fn complete(messages: [Message]) -> Completion {
         if messages.len() == 1 {
@@ -12,6 +16,32 @@ priv layer Model.ReadFile: Model {
     }
 }
 
+priv layer Model.CreateFile: Model {
+    fn complete(messages: [Message]) -> Completion {
+        if messages.len() == 1 {
+            .ToolCalls([ToolCall { id: "write-1", name: "create_file", arguments: r#"{"path":"note.txt","content":"approved"}"# }])
+        } else if messages[2] is .ToolResult("write-1", "Created note.txt") {
+            .Final("created")
+        } else {
+            .Final("not created")
+        }
+    }
+}
+
+test "model receives an approved file creation result before finishing" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("workspace")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        provide { Model.CreateFile, Approval.Allow, Tools.Local(root) } {
+            let .Final(messages) = run("create a file", 2)? else { assert false; return }
+            assert messages[2] is .ToolResult("write-1", "Created note.txt")
+            assert messages[3] is .AssistantFinal("created")
+        }
+        assert std.sys.Fs.read_text("$root/note.txt")? == "approved"
+    }
+}
+
 test "model receives a bounded workspace file result before finishing" {
     provide { std.sys.Host, std.os.Libc } {
         let temp = std.r#test.TempDir.with_prefix("workspace")?
@@ -19,7 +49,7 @@ test "model receives a bounded workspace file result before finishing" {
         let root = temp.path()
         std.sys.Fs.make_dir_all("$root/src")?
         std.sys.write_text("$root/src/notes.txt", "workspace data")?
-        provide { Model.ReadFile, Tools.Local(root) } {
+        provide { Model.ReadFile, Approval.Denied, Tools.Local(root) } {
             let .Final(messages) = run("read the file", 2)? else { assert false; return }
             assert messages.len() == 4
             assert messages[2] is .ToolResult("file-1", "workspace data")
@@ -36,7 +66,7 @@ test "read_file accepts a nested regular UTF-8 file and rejects traversal or hid
         std.sys.Fs.make_dir_all("$root/src")?
         std.sys.write_text("$root/src/notes.txt", "workspace data")?
         std.sys.write_text("$root/.env", "hidden")?
-        provide { Tools.Local(root) } {
+        provide { Approval.Denied, Tools.Local(root) } {
             assert Tools.call("read_file", r#"{"path":"src/notes.txt"}"#) == "workspace data"
             assert Tools.call("read_file", "not json") == "Invalid read_file arguments: expected JSON with a path string"
             for path in ["../notes.txt", "/etc/passwd", "src/../../etc/passwd", ".env", "src/.private", "src//notes.txt", "src\\notes.txt", "src/./notes.txt", "src/notes.txt/"] {
@@ -65,7 +95,7 @@ test "read_file refuses symlinks, directories, binary files, and files beyond it
         defer std.os.DirFd.close_quiet(move directory)
         std.os.BorrowedDirFd.symlinkat(std.os.DirFd.borrow_dir(directory), secret, "linked.txt")?
         std.os.BorrowedDirFd.symlinkat(std.os.DirFd.borrow_dir(directory), outside.path(), "linked_dir")?
-        provide { Tools.Local(root) } {
+        provide { Approval.Denied, Tools.Local(root) } {
             for path in ["linked.txt", "linked_dir/secret.txt", "binary.txt", "large.txt", "linked_dir"] {
                 let result = Tools.call("read_file", std.json.encode(ReadFileArgs { path: path.clone() }))
                 assert result == "Cannot read file from workspace"
@@ -87,7 +117,7 @@ test "list_files sorts visible names and rejects symlinked directories and trave
         let directory = std.os.DirFd.open_dir_nofollow(root)?
         defer std.os.DirFd.close_quiet(move directory)
         std.os.BorrowedDirFd.symlinkat(std.os.DirFd.borrow_dir(directory), "src", "alias")?
-        provide { Tools.Local(root) } {
+        provide { Approval.Denied, Tools.Local(root) } {
             assert Tools.call("list_files", r#"{"path":""}"#) == "a.txt\nsrc/\nz.txt"
             assert Tools.call("list_files", r#"{"path":"src"}"#) == "note.txt"
             assert Tools.call("list_files", r#"{"path":"alias"}"#) == "Cannot list directory in workspace"
@@ -105,7 +135,7 @@ test "list_files refuses listings exceeding the output bound" {
         let root = temp.path()
         let prefix = std.text.repeat("x", 210)
         for index in 0..40 { std.sys.write_text("$root/$prefix$index", "x")? }
-        provide { Tools.Local(root) } {
+        provide { Approval.Denied, Tools.Local(root) } {
             assert Tools.call("list_files", r#"{"path":""}"#) == "Directory listing exceeds 8 KiB"
         }
     }
@@ -117,8 +147,79 @@ test "list_files refuses directories exceeding the entry bound" {
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path()
         for index in 0..129 { std.sys.write_text("$root/file$index", "x")? }
-        provide { Tools.Local(root) } {
+        provide { Approval.Denied, Tools.Local(root) } {
             assert Tools.call("list_files", r#"{"path":""}"#) == "Directory has more than 128 entries"
         }
+    }
+}
+
+test "create_file denial leaves the workspace untouched" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("workspace")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        provide { Approval.Denied, Tools.Local(root) } {
+            assert Tools.call("create_file", r#"{"path":"note.txt","content":"hello"}"#) == "Create file denied: explicit terminal approval required"
+        }
+        assert std.sys.Fs.list(root)?.len() == 0
+    }
+}
+
+test "create_file requires valid bounded arguments before approval" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("workspace")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        provide { Approval.Allow, Tools.Local(root) } {
+            assert Tools.call("create_file", "not json") == "Invalid create_file arguments: expected JSON with path and content strings"
+            for path in ["../note.txt", "/tmp/note.txt", "src/../../note.txt", ".env", "src/.hidden", "src//note.txt", "src\\note.txt", "src/./note.txt", "src/note.txt/"] {
+                let result = Tools.call("create_file", std.json.encode(CreateFileArgs { path: path.clone(), content: "hello" }))
+                assert result == "Invalid create_file path: must stay in the workspace without hidden files"
+            }
+            let large = std.text.repeat("x", 16_385)
+            assert Tools.call("create_file", std.json.encode(CreateFileArgs { path: "too-large.txt", content: large })) == "Create file content exceeds 16 KiB"
+        }
+        assert std.sys.Fs.list(root)?.len() == 0
+    }
+}
+
+test "create_file writes approved UTF-8 content and never overwrites" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("workspace")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        std.sys.Fs.make_dir_all("$root/src")?
+        let content = std.text.repeat("a", 16_384)
+        provide { Approval.Allow, Tools.Local(root) } {
+            let created = Tools.call("create_file", std.json.encode(CreateFileArgs { path: "src/note.txt", content: content.clone() }))
+            assert created == "Created src/note.txt"
+            assert Tools.call("read_file", r#"{"path":"src/note.txt"}"#) == content
+            assert Tools.call("create_file", r#"{"path":"src/note.txt","content":"replacement"}"#) == "Cannot create file in workspace (file may already exist)"
+        }
+        assert std.sys.Fs.read_text("$root/src/note.txt")? == content
+        assert std.sys.Fs.list("$root/src")?.len() == 1
+    }
+}
+
+test "create_file refuses symlink parents and destinations" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("workspace")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let outside = std.r#test.TempDir.with_prefix("outside")?
+        defer std.r#test.TempDir.close_quiet(move outside)
+        let root = temp.path()
+        let secret = "${outside.path()}/secret.txt"
+        std.sys.write_text(secret, "original")?
+        let directory = std.os.DirFd.open_dir_nofollow(root)?
+        defer std.os.DirFd.close_quiet(move directory)
+        std.os.BorrowedDirFd.symlinkat(std.os.DirFd.borrow_dir(directory), outside.path(), "linked_dir")?
+        std.os.BorrowedDirFd.symlinkat(std.os.DirFd.borrow_dir(directory), secret, "linked.txt")?
+        provide { Approval.Allow, Tools.Local(root) } {
+            assert Tools.call("create_file", r#"{"path":"linked_dir/escape.txt","content":"escape"}"#) == "Cannot create file in workspace (file may already exist)"
+            assert Tools.call("create_file", r#"{"path":"linked.txt","content":"replacement"}"#) == "Cannot create file in workspace (file may already exist)"
+        }
+        assert std.sys.Fs.read_text(secret)? == "original"
+        assert std.sys.Fs.list(outside.path())?.len() == 1
+        assert std.sys.Fs.list(root)?.len() == 2
     }
 }

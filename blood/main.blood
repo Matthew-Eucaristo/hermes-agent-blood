@@ -107,6 +107,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, max_idle_per_host: 0 }),
             Model.Local(move config),
             StreamOutput.Console,
+            Approval.Console,
             Tools.Local(".")
         } {
             if args.len() == 4 {
@@ -145,6 +146,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             }
         }
     }
-    std.sys.Stdio.write_out("Usage: hermes_core init CONFIG MODEL [ENDPOINT] | show CONFIG | chat CONFIG PROMPT [SESSION] | demo\nENDPOINT is an HTTP loopback URL on an explicit port ending in /v1/chat/completions; no credentials are stored. read_file is limited to this process's current workspace.\n")?
+    std.sys.Stdio.write_out("Usage: hermes_core init CONFIG MODEL [ENDPOINT] | show CONFIG | chat CONFIG PROMPT [SESSION] | demo\nENDPOINT is an HTTP loopback URL on an explicit port ending in /v1/chat/completions; no credentials are stored. read_file and create_file are limited to this process's current workspace; create_file needs explicit terminal approval.\n")?
     if args.len() == 0 || (args.len() == 1 && args[0] == "--help") { 0 } else { 2 }
 }

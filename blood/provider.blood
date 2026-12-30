@@ -107,6 +107,14 @@ priv fn local_request(config: Config, messages: [Message], streaming: bool) -> h
                     description: "List up to 128 visible names in a workspace directory; path is relative, or empty for the workspace root; hidden names and symlinks are omitted"
                     parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#
                 }
+            },
+            WireTool {
+                kind: "function"
+                function: WireToolDefinition {
+                    name: "create_file"
+                    description: "Create a new UTF-8 file up to 16 KiB in the current workspace, never overwrite; requires explicit terminal approval of exact contents"
+                    parameters: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"#
+                }
             }
         ]
     }
