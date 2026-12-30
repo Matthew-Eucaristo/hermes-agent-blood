@@ -6,6 +6,9 @@ priv struct EchoArgs { text: str }
 @derive(std.Json)
 priv struct ReadFileArgs { path: str }
 
+@derive(std.Json)
+priv struct ListFilesArgs { path: str }
+
 priv fn valid_workspace_path(path: str) -> bool {
     if path.is_empty() || path.len() > 256 || path.starts_with("/") { return false }
     for byte in std.bytes.of_str(path) {
@@ -41,6 +44,52 @@ priv fn read_workspace_file(root: str, path: str) -> str
     std.sys.Fs.read_regular_bounded_fd(file, 16_384)?.to_str()?
 }
 
+priv fn open_workspace_dir(move directory: std.os.DirFd, parts: [str], index: u64)
+    -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if index == parts.len() { return move directory }
+    let opened: Result<std.os.DirFd, std.os.Errno> = try std.os.DirFd.open_dir_at_nofollow(directory, parts[index])
+    std.os.DirFd.close_quiet(move directory)
+    open_workspace_dir(move opened?, parts, index + 1)?
+}
+
+priv fn list_workspace_files(root: str, path: str) -> str
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let base = std.os.DirFd.open_dir_nofollow(root)?
+    let directory = if path.is_empty() { move base }
+        else {
+            let parts = path.split("/")
+            open_workspace_dir(move base, parts.view_of(), 0)?
+        }
+    defer std.os.DirFd.close_quiet(move directory)
+    let cursor = std.os.DirCursor.new()
+    let buffer = std.bytes.Bytes.with_capacity(4_096)
+    let names: Vec<str> = []
+    let bytes: u64 = 0
+    let seen: u64 = 0
+    while true {
+        let .Some(entry) = std.os.DirCursor.next(mut cursor, directory, mut buffer, 4_096)? else { break }
+        seen += 1
+        if seen > 128 { return "Directory has more than 128 entries" }
+        if entry.name_len > 256 { return "Directory has a filename longer than 256 bytes" }
+        let name_bytes = buffer.view_of()[entry.name_off..entry.name_off + entry.name_len]
+        let name: Option<str> = try std.text.from_utf8_slice(name_bytes)
+        let .Some(text) = move name else { return "Directory contains a non-UTF-8 filename" }
+        if text.starts_with(".") { continue }
+        let kind: std.sys.FileKind = if entry.dtype == 0 {
+            std.sys.stat_meta(std.os.DirFd.fstatat_bytes(directory, name_bytes, std.os.AT_SYMLINK_NOFOLLOW)?).kind
+        } else if entry.dtype == 4 { .Dir }
+        else if entry.dtype == 8 { .File }
+        else { .Other }
+        if kind is .Symlink || kind is .Other { continue }
+        let display = if kind is .Dir { "$text/" } else { text }
+        bytes += display.len() + 1
+        if bytes > 8_192 { return "Directory listing exceeds 8 KiB" }
+        names.push(move display)
+    }
+    names.sort()
+    std.text.join(names, "\n")
+}
+
 pub layer Tools.Local(root: str): Tools needs { std.os.Libc, std.sys.Fs } {
     fn call(name: str, arguments: str) -> str {
         if name == "echo" {
@@ -58,6 +107,18 @@ pub layer Tools.Local(root: str): Tools needs { std.os.Libc, std.sys.Fs } {
             return match move result {
                 .Some(contents) => contents,
                 .None => "Cannot read file from workspace",
+            }
+        }
+        if name == "list_files" {
+            let parsed: Option<ListFilesArgs> = try std.json.decode<ListFilesArgs>(arguments)
+            let .Some(value) = move parsed else { return "Invalid list_files arguments: expected JSON with a path string" }
+            if !value.path.is_empty() && !valid_workspace_path(value.path) {
+                return "Invalid list_files path: must stay in the workspace without hidden directories"
+            }
+            let result: Option<str> = try list_workspace_files(root, value.path)
+            return match move result {
+                .Some(contents) => contents,
+                .None => "Cannot list directory in workspace",
             }
         }
         "Unknown tool: $name"

@@ -73,3 +73,52 @@ test "read_file refuses symlinks, directories, binary files, and files beyond it
         }
     }
 }
+
+test "list_files sorts visible names and rejects symlinked directories and traversal" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("workspace")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.write_text("$root/a.txt", "a")?
+        std.sys.write_text("$root/z.txt", "z")?
+        std.sys.write_text("$root/src/note.txt", "note")?
+        std.sys.write_text("$root/.env", "secret")?
+        let directory = std.os.DirFd.open_dir_nofollow(root)?
+        defer std.os.DirFd.close_quiet(move directory)
+        std.os.BorrowedDirFd.symlinkat(std.os.DirFd.borrow_dir(directory), "src", "alias")?
+        provide { Tools.Local(root) } {
+            assert Tools.call("list_files", r#"{"path":""}"#) == "a.txt\nsrc/\nz.txt"
+            assert Tools.call("list_files", r#"{"path":"src"}"#) == "note.txt"
+            assert Tools.call("list_files", r#"{"path":"alias"}"#) == "Cannot list directory in workspace"
+            assert Tools.call("list_files", r#"{"path":"../"}"#) == "Invalid list_files path: must stay in the workspace without hidden directories"
+            assert Tools.call("list_files", r#"{"path":".hidden"}"#) == "Invalid list_files path: must stay in the workspace without hidden directories"
+            assert Tools.call("list_files", "bad") == "Invalid list_files arguments: expected JSON with a path string"
+        }
+    }
+}
+
+test "list_files refuses listings exceeding the output bound" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("workspace")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        let prefix = std.text.repeat("x", 210)
+        for index in 0..40 { std.sys.write_text("$root/$prefix$index", "x")? }
+        provide { Tools.Local(root) } {
+            assert Tools.call("list_files", r#"{"path":""}"#) == "Directory listing exceeds 8 KiB"
+        }
+    }
+}
+
+test "list_files refuses directories exceeding the entry bound" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("workspace")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        for index in 0..129 { std.sys.write_text("$root/file$index", "x")? }
+        provide { Tools.Local(root) } {
+            assert Tools.call("list_files", r#"{"path":""}"#) == "Directory has more than 128 entries"
+        }
+    }
+}

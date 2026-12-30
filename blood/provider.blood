@@ -99,6 +99,14 @@ priv fn local_request(config: Config, messages: [Message], streaming: bool) -> h
                     description: "Read a UTF-8 text file up to 16 KiB inside the current workspace; use a relative path without hidden directories or symlinks"
                     parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#
                 }
+            },
+            WireTool {
+                kind: "function"
+                function: WireToolDefinition {
+                    name: "list_files"
+                    description: "List up to 128 visible names in a workspace directory; path is relative, or empty for the workspace root; hidden names and symlinks are omitted"
+                    parameters: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#
+                }
             }
         ]
     }
