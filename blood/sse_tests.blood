@@ -1,5 +1,12 @@
 namespace hermes_core
 
+priv fn decode_sse(body: str) -> Completion fails { ProviderError } {
+    let decoder = SseDecoder.new()
+    let bytes = std.bytes.of_str(body)
+    let _ = decoder.feed(bytes.view_of())?
+    decoder.finish()?
+}
+
 test "SSE content fragments form one final answer" {
     let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\r\n\r\n"
     body.push("data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}\r\n\r\n")
@@ -29,4 +36,25 @@ test "SSE rejects truncation and unsupported finish reasons" {
     assert incomplete is .None
     let truncated: Option<Completion> = try decode_sse("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
     assert truncated is .None
+}
+
+test "SSE emits UTF-8 fragments before DONE across one-byte chunks" {
+    let decoder = SseDecoder.new()
+    let fragments: Vec<str> = []
+    let first = std.bytes.of_str("data: {\"choices\":[{\"delta\":{\"content\":\"café\"},\"finish_reason\":null}]}\r\n\r\n")
+    for byte in first {
+        let one: Vec<u8> = [byte]
+        for fragment in decoder.feed(one.view_of())? { fragments.push(fragment.clone()) }
+    }
+    assert fragments.len() == 1
+    assert fragments[0] == "café"
+    let rest = std.bytes.of_str("data: {\"choices\":[{\"delta\":{\"content\":\"!\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n")
+    for fragment in decoder.feed(rest.view_of())? { fragments.push(fragment.clone()) }
+    assert fragments.len() == 2
+    assert decoder.finish()? is .Final("café!")
+}
+
+test "SSE rejects additional data after DONE" {
+    let extra: Option<Completion> = try decode_sse("data: [DONE]\n\ndata: {\"choices\":[]}\n\n")
+    assert extra is .None
 }

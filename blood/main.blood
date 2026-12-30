@@ -26,18 +26,28 @@ pub enum Turn {
 }
 
 pub service Model {
-    fn complete(messages: [Message]) -> Completion fails { http.ClientError, ProviderError }
+    fn complete(messages: [Message]) -> Completion fails { http.ClientError, ProviderError, std.sys.IoError }
+}
+
+pub service StreamOutput {
+    fn content(fragment: str) fails { std.sys.IoError }
+    fn finish() fails { std.sys.IoError }
+}
+
+pub layer StreamOutput.Console: StreamOutput needs { std.sys.Stdio } {
+    fn content(fragment: str) fails { std.sys.IoError } { std.sys.Stdio.write_out(fragment)? }
+    fn finish() fails { std.sys.IoError } { std.sys.Stdio.write_out("\n")? }
 }
 
 pub service Tools {
     fn call(name: str, arguments: str) -> str
 }
 
-pub fn run(user: str, max_calls: u64) -> Turn needs { Model, Tools } fails { http.ClientError, ProviderError } {
+pub fn run(user: str, max_calls: u64) -> Turn needs { Model, Tools } fails { http.ClientError, ProviderError, std.sys.IoError } {
     run_with_history([], user, max_calls)?
 }
 
-pub fn run_with_history(move messages: Vec<Message>, user: str, max_calls: u64) -> Turn needs { Model, Tools } fails { http.ClientError, ProviderError } {
+pub fn run_with_history(move messages: Vec<Message>, user: str, max_calls: u64) -> Turn needs { Model, Tools } fails { http.ClientError, ProviderError, std.sys.IoError } {
     messages.push(.User(user.clone()))
     let budget = Budget.new(max_calls)
     defer Budget.close(move budget)
@@ -102,24 +112,28 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
     }
     if (args.len() == 3 || args.len() == 4) && args[0] == "chat" {
         let config = load_config(args[1])?
+        let streaming = config.streaming
         return provide {
             std.sys.Host,
             std.tasks.PoolTasks,
             http.DnsLookup,
             http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
             Model.Local(move config),
+            StreamOutput.Console,
             Tools.Local
         } {
             if args.len() == 4 {
                 return match move chat_session(args[3], args[2], 8)? {
-                    .Some(text) => { std.sys.Stdio.write_out("$text\n")?; 0 },
+                    .Some(text) => { if !streaming { std.sys.Stdio.write_out("$text\n")? }; 0 },
                     .None => { std.sys.Stdio.eprintln("Model call budget exhausted"); 1 },
                 }
             }
             match move run(args[2], 8)? {
                 .Final(messages) => {
-                    for message in messages {
-                        if message is .AssistantFinal(text) { std.sys.Stdio.write_out("$text\n")? }
+                    if !streaming {
+                        for message in messages {
+                            if message is .AssistantFinal(text) { std.sys.Stdio.write_out("$text\n")? }
+                        }
                     }
                     0
                 },

@@ -113,26 +113,34 @@ pub fn complete_local(config: Config, messages: [Message]) -> Completion needs {
     .Final(content.clone())
 }
 
-pub fn complete_stream(config: Config, messages: [Message]) -> Completion needs { http.Client } fails { http.ClientError, ProviderError } {
+pub fn complete_stream(config: Config, messages: [Message]) -> Completion needs { http.Client, StreamOutput } fails { http.ClientError, ProviderError, std.sys.IoError } {
     let opened = http.Client.open(local_request(config, messages, true))?
     let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
     let _ = headers
     defer http.Client.close_body_quiet(move body)
     if status < 200 || status >= 300 { fail .InvalidReply }
-    let bytes = std.bytes.Bytes.new()
+    let decoder = SseDecoder.new()
+    let total: u64 = 0
+    let emitted = false
     while true {
         let chunk = http.Client.read_body(mut body, 4_096)?
-        if bytes.len() + chunk.data.len() > 1_048_576 { fail .StreamTooLarge }
-        bytes.push_bytes(chunk.data.view_of())
+        if chunk.data.len() > 1_048_576 - total { fail .StreamTooLarge }
+        total += chunk.data.len()
+        for fragment in decoder.feed(chunk.data.view_of())? {
+            if !fragment.is_empty() {
+                StreamOutput.content(fragment)?
+                emitted = true
+            }
+        }
         if chunk.done { break }
     }
-    let text: Option<str> = try bytes.to_str()
-    let .Some(body_text) = move text else { fail .InvalidReply }
-    decode_sse(body_text)?
+    let completion = decoder.finish()?
+    if completion is .Final(_) || emitted { StreamOutput.finish()? }
+    completion
 }
 
-pub layer Model.Local(move config: Config): Model needs { http.Client } {
-    fn complete(messages: [Message]) -> Completion fails { http.ClientError, ProviderError } {
+pub layer Model.Local(move config: Config): Model needs { http.Client, StreamOutput } {
+    fn complete(messages: [Message]) -> Completion fails { http.ClientError, ProviderError, std.sys.IoError } {
         if config.streaming { complete_stream(config, messages)? }
         else { complete_local(config, messages)? }
     }

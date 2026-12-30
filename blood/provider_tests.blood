@@ -69,12 +69,13 @@ test "local tool handles valid, unknown and malformed calls" {
 }
 
 test "streaming HTTP response is decoded across single-byte chunks and closes the body" {
-    provide { http.Client.Stub(.empty()) } {
+    provide { http.Client.Stub(.empty()), std.sys.Stdio.Capture, StreamOutput.Console } {
         http.ClientStubCtrl.set_chunk_size(1)
         http.ClientStubCtrl.on_post("/v1/chat/completions", 200,
             "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
         let messages: Vec<Message> = [.User("hi")]
         assert complete_stream(local_config(), messages.view_of())? is .Final("Hello")
+        assert std.sys.Stdio.Capture.stdout_text()? == "Hello\n"
         assert http.ClientStubCtrl.open_body_count() == 0
         let requests = http.ClientStubCtrl.requests()
         let .Json(body) = requests[0].body else { assert false; return }
@@ -84,11 +85,12 @@ test "streaming HTTP response is decoded across single-byte chunks and closes th
 }
 
 test "streaming failure does not leak the response handle" {
-    provide { http.Client.Stub(.empty()) } {
+    provide { http.Client.Stub(.empty()), std.sys.Stdio.Capture, StreamOutput.Console } {
         http.ClientStubCtrl.on_post("/v1/chat/completions", 503, "unavailable")
         let messages: Vec<Message> = [.User("hi")]
         let failed: Option<Completion> = try complete_stream(local_config(), messages.view_of())
         assert failed is .None
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert http.ClientStubCtrl.open_body_count() == 0
     }
 }

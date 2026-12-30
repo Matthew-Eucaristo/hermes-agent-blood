@@ -28,6 +28,19 @@ priv struct StreamChoice {
 @derive(std.Json)
 priv struct StreamResponse { choices: Vec<StreamChoice> }
 
+pub struct SseDecoder {
+    priv pending: std.bytes.Bytes
+    priv line_start: u64
+    priv content: str
+    priv calls: Vec<ToolCall>
+    priv finished: bool
+    priv done: bool
+}
+
+pub fn SseDecoder.new() -> SseDecoder {
+    SseDecoder { pending: std.bytes.Bytes.new(), line_start: 0, content: "", calls: [], finished: false, done: false }
+}
+
 priv fn append_stream_calls(mut calls: Vec<ToolCall>, deltas: Vec<StreamCall>) fails { ProviderError } {
     for delta in deltas {
         if delta.index > calls.len() { fail .InvalidReply }
@@ -46,37 +59,58 @@ priv fn append_stream_calls(mut calls: Vec<ToolCall>, deltas: Vec<StreamCall>) f
     }
 }
 
-pub fn decode_sse(body: str) -> Completion fails { ProviderError } {
-    let content = ""
-    let calls: Vec<ToolCall> = []
-    let finished = false
-    let done = for event in body.replace("\r\n", "\n").split("\n\n") {
-        let data = ""
-        for line in event.lines() {
-            if line.starts_with("data:") {
-                if !data.is_empty() { data.push("\n") }
-                data.push(line[5..].trim())
+priv fn SseDecoder.event(mut decoder: SseDecoder, event: str) -> Option<str> fails { ProviderError } {
+    let data = ""
+    for line in event.lines() {
+        if line.starts_with("data:") {
+            if !data.is_empty() { data.push("\n") }
+            data.push(line[5..].trim())
+        }
+    }
+    if data.is_empty() { return .None }
+    if decoder.done { fail .InvalidReply }
+    if data == "[DONE]" { decoder.done = true; return .None }
+    let parsed: Option<StreamResponse> = try std.json.decode<StreamResponse>(data)
+    let .Some(chunk) = move parsed else { fail .InvalidReply }
+    let .Some(choice) = chunk.choices.get_view(0) else { return .None }
+    let fragment: Option<str> = if choice.delta.content is .Some(text) { .Some(text.clone()) } else { .None }
+    if fragment is .Some(text) { decoder.content.push(text) }
+    append_stream_calls(mut decoder.calls, choice.delta.tool_calls)?
+    if choice.finish_reason is .Some(reason) {
+        if reason != "stop" && reason != "tool_calls" { fail .InvalidReply }
+        decoder.finished = true
+    }
+    fragment
+}
+
+pub fn SseDecoder.feed(mut decoder: SseDecoder, bytes: [u8]) -> Vec<str> fails { ProviderError } {
+    let fragments: Vec<str> = []
+    for byte in bytes {
+        if decoder.pending.len() >= 1_048_576 { fail .StreamTooLarge }
+        decoder.pending.push_byte(byte)
+        if byte == 10 {
+            let line_len = decoder.pending.len() - decoder.line_start
+            let blank = line_len == 1 || (line_len == 2 && decoder.pending.view_of()[decoder.pending.len() - 2] == 13)
+            decoder.line_start = decoder.pending.len()
+            if blank {
+                let text: Option<str> = try decoder.pending.to_str()
+                let .Some(event) = move text else { fail .InvalidReply }
+                if decoder.event(event)? is .Some(fragment) { fragments.push(fragment) }
+                decoder.pending.clear()
+                decoder.line_start = 0
             }
         }
-        if data.is_empty() { continue }
-        if data == "[DONE]" { break true }
-        let parsed: Option<StreamResponse> = try std.json.decode<StreamResponse>(data)
-        let .Some(chunk) = move parsed else { fail .InvalidReply }
-        if chunk.choices.get_view(0) is .Some(choice) {
-            if choice.delta.content is .Some(fragment) { content.push(fragment) }
-            append_stream_calls(mut calls, choice.delta.tool_calls)?
-            if choice.finish_reason is .Some(reason) {
-                if reason != "stop" && reason != "tool_calls" { fail .InvalidReply }
-                finished = true
-            }
-        }
-    } else { false }
-    if !finished || !done { fail .InvalidReply }
-    if !calls.is_empty() {
-        for call in calls.view_of() {
+    }
+    fragments
+}
+
+pub fn SseDecoder.finish(move decoder: SseDecoder) -> Completion fails { ProviderError } {
+    if !decoder.finished || !decoder.done || !decoder.pending.is_empty() { fail .InvalidReply }
+    if !decoder.calls.is_empty() {
+        for call in decoder.calls.view_of() {
             if call.id.is_empty() || call.name.is_empty() { fail .InvalidReply }
         }
-        return .ToolCalls(move calls)
+        return .ToolCalls(move decoder.calls)
     }
-    .Final(move content)
+    .Final(move decoder.content)
 }
